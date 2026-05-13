@@ -102,6 +102,10 @@ export class NodeExtHostMpcService extends ExtHostMcpService {
 				cwd,
 				env,
 				shell,
+				// On Windows, when shell is true or the executable goes through
+				// cmd.exe (e.g. .bat/.cmd files), avoid showing a flashing console
+				// window every time an MCP server is started. See #316266.
+				windowsHide: true,
 			});
 		} catch (e) {
 			onError(e);

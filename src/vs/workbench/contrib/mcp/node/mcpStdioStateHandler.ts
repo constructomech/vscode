@@ -67,11 +67,19 @@ export class McpStdioStateHandler implements IDisposable {
 		this._nextTimeout = new TimeoutTimer(() => this.killForceful(), this._graceTimeMs);
 
 		if (this._child.pid) {
-			if (!isWindows) {
-				await killTree(this._child.pid, false).catch(() => {
+			// Attempt a non-forceful tree kill on both platforms. On non-Windows
+			// this sends SIGTERM via terminateProcess.sh. On Windows, taskkill
+			// without /F asks each process in the tree to close (WM_CLOSE for
+			// processes with windows). Doing this while the cmd.exe shell wrapper
+			// is still alive ensures the tree relationships are walkable; once
+			// the wrapper exits, taskkill cannot find the descendants from its
+			// PID alone. If the polite request doesn't kill the tree, the
+			// forceful kill scheduled above will finish the job. See #316266.
+			await killTree(this._child.pid, false).catch(() => {
+				if (!isWindows) {
 					this._child.kill('SIGTERM');
-				});
-			}
+				}
+			});
 		} else {
 			this._child.kill('SIGTERM');
 		}
@@ -97,5 +105,30 @@ export class McpStdioStateHandler implements IDisposable {
 
 	public dispose() {
 		this._nextTimeout?.dispose();
+
+		// If the handler is being disposed while the child is still running
+		// (e.g. extension host shutdown, fast reload, or the connection being
+		// disposed without awaiting `stop()`), force-kill the tree so we don't
+		// leak orphan processes. On Windows in particular, child processes do
+		// not automatically die when their parent exits, so this is required to
+		// avoid the orphan accumulation described in #316266.
+		if (this._procState !== McpProcessState.KilledForceful && this._child.exitCode === null && this._child.signalCode === null) {
+			this._procState = McpProcessState.KilledForceful;
+			if (this._child.pid) {
+				killTree(this._child.pid, true).catch(() => {
+					try {
+						this._child.kill('SIGKILL');
+					} catch {
+						// best-effort
+					}
+				});
+			} else {
+				try {
+					this._child.kill();
+				} catch {
+					// best-effort
+				}
+			}
+		}
 	}
 }

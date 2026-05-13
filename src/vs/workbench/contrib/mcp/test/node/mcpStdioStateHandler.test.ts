@@ -96,4 +96,24 @@ suite('McpStdioStateHandler', () => {
 		}
 		assert.ok(delay >= GRACE_TIME * 2, `Expected at least ${GRACE_TIME * 2}ms delay, got ${delay}ms`);
 	});
+
+	test('dispose terminates running child', async () => {
+		// Verifies that if the handler is disposed while the child is still
+		// running (e.g. extension host shutdown), the child is killed to
+		// prevent orphan processes. See #316266.
+		const child = spawn('node', ['-e', `
+			setInterval(() => {}, 1000);
+			process.stdin.resume();
+		`], {
+			stdio: 'pipe',
+			env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+		});
+		await new Promise<void>(resolve => child.on('spawn', () => resolve()));
+		const handler = new McpStdioStateHandler(child, GRACE_TIME);
+
+		const exitPromise = new Promise<void>(resolve => child.on('close', () => resolve()));
+		handler.dispose();
+		await exitPromise;
+		assert.ok(child.exitCode !== null || child.signalCode !== null, 'child should have exited after dispose');
+	});
 });
